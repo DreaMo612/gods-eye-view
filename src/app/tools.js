@@ -70,6 +70,7 @@ import {
 } from '../renderGovernor.js';
 import { entityRecord, readEntityRecord } from '../data/entityRecords.js';
 import { overlayHost } from './layers/overlayHost.js';
+import { bindOnemniaGewRuntime } from '../onemniaGewHost.js';
 
 /**
  * Attach scene tools, rendering listeners and the application debug handle.
@@ -567,8 +568,14 @@ export function createApplicationTools({
     // scene's objects above; read as they are when asked.
     Object.getOwnPropertyDescriptors(scene.qaHandles ?? {}),
   );
+  // Onemnia WebView bridge — live camera + GEV place search.
+  bindOnemniaGewRuntime({
+    viewer,
+    searchAndFlyTo: operations.searchAndFlyTo,
+  });
   const debug = window.__godsEyeView;
   defer(() => {
+    bindOnemniaGewRuntime(null);
     if (window.__godsEyeView === debug) delete window.__godsEyeView;
   });
   voiceCommands = initGevVoiceCommands({
