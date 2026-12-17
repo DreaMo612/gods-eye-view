@@ -1,18 +1,29 @@
 /**
- * Onemnia ↔ Gods Eye Web Fork — Host Listener v2
+ * Onemnia ↔ Gods Eye Web Fork — Host Listener v3
  * Channel: onemnia-gods-eye-web-v1
  * Global:  window.__ONEMNIA_GEW_HOST__
  *
- * Bound from app/tools.js with live viewer + searchAndFlyTo
- * (GEV place search / Photon / Nominatim — real camera fly).
+ * Bound from app/tools.js after voice/camera verbs ready:
+ * viewer · searchAndFlyTo · styleManager · moveCamera
  */
 import { applyStartView, START_VIEW } from './camera.js';
 import { cameraOf } from './render/rendererOf.js';
+import {
+  initCameraVerbs,
+  interruptCameraMotion,
+  moveCamera,
+} from './cameraVerbs.js';
 
 const CHANNEL = 'onemnia-gods-eye-web-v1';
-const HOST_VERSION = 2;
+const HOST_VERSION = 3;
+const SAT_ON_STACK = 'esri-imagery';
+const SAT_OFF_STACK = 'osm';
 
-/** @type {{ viewer?: unknown, searchAndFlyTo?: Function } | null} */
+/** @type {{
+ *   viewer?: unknown,
+ *   searchAndFlyTo?: Function,
+ *   styleManager?: { setMapStack?: Function, getMapStack?: Function },
+ * } | null} */
 let runtime = null;
 
 function reply(event, payload) {
@@ -33,26 +44,37 @@ function reply(event, payload) {
 }
 
 /**
- * Call once when the Cesium/GEV viewer is ready.
- * @param {{ viewer: unknown, searchAndFlyTo: Function }} next
+ * @param {{
+ *   viewer: unknown,
+ *   searchAndFlyTo: Function,
+ *   styleManager?: { setMapStack?: Function },
+ * } | null} next
  */
 export function bindOnemniaGewRuntime(next) {
   runtime = next && next.viewer ? next : null;
+  if (runtime?.viewer) {
+    try {
+      initCameraVerbs(runtime.viewer, null, {});
+    } catch {
+      /* voice may already own verbs */
+    }
+  }
   if (window.__ONEMNIA_GEW_HOST__) {
     window.__ONEMNIA_GEW_HOST__.ready = Boolean(runtime);
     window.__ONEMNIA_GEW_HOST__.bound = Boolean(runtime);
+    window.__ONEMNIA_GEW_HOST__.version = HOST_VERSION;
   }
   reply('host_runtime_bound', {
     ok: Boolean(runtime),
     hostVersion: HOST_VERSION,
+    orbitSat: true,
   });
   console.log(
     '[onemnia-gew] runtime ' +
       (runtime ? 'bound' : 'cleared') +
-      ' · viewer=' +
-      Boolean(runtime?.viewer) +
-      ' · searchAndFlyTo=' +
-      typeof runtime?.searchAndFlyTo,
+      ' · v' +
+      HOST_VERSION +
+      ' · orbit/sat',
   );
 }
 
@@ -106,9 +128,7 @@ function zoom(direction) {
     const camera = cameraOf(runtime.viewer);
     const pose = camera.pose?.() || camera.getPose?.();
     const height =
-      Number(pose?.height) ||
-      Number(pose?.position?.height) ||
-      1_000_000;
+      Number(pose?.height) || Number(pose?.position?.height) || 1_000_000;
     const factor = direction === 'in' ? 0.55 : 1.85;
     const nextHeight = Math.min(
       START_VIEW.height,
@@ -151,6 +171,7 @@ function comeHome() {
     return false;
   }
   try {
+    interruptCameraMotion('onemnia-come-home');
     const camera = cameraOf(runtime.viewer);
     if (typeof camera.flyTo === 'function') {
       camera.flyTo({
@@ -175,6 +196,67 @@ function comeHome() {
   }
 }
 
+function runOrbit(action) {
+  if (!runtime?.viewer) {
+    reply('host_orbit_fail', { action, reason: 'runtime_unbound' });
+    return false;
+  }
+  try {
+    if (action === 'stop') {
+      const result = moveCamera({ motion: 'stop' });
+      reply('host_orbit_ok', { action: 'stop', result });
+      return Boolean(result?.ok !== false);
+    }
+    const result = moveCamera({
+      motion: 'orbit',
+      mode: 'continuous',
+      direction: 'right',
+      speed: 'normal',
+    });
+    reply('host_orbit_ok', {
+      action: 'start',
+      ok: Boolean(result?.ok),
+      armed: result?.armed || null,
+      error: result?.error || null,
+    });
+    return Boolean(result?.ok);
+  } catch (err) {
+    reply('host_orbit_fail', {
+      action,
+      message: String(err?.message || err || 'fail'),
+    });
+    return false;
+  }
+}
+
+async function runSat(on) {
+  if (!runtime?.styleManager?.setMapStack) {
+    reply('host_sat_fail', { reason: 'no_style_manager' });
+    return false;
+  }
+  try {
+    let next = SAT_ON_STACK;
+    if (on === false) next = SAT_OFF_STACK;
+    else if (on === true) next = SAT_ON_STACK;
+    else {
+      const current =
+        runtime.getActiveMapStack?.() ||
+        runtime.styleManager.mapStackController?.getActiveId?.() ||
+        null;
+      next = current === SAT_ON_STACK ? SAT_OFF_STACK : SAT_ON_STACK;
+    }
+    await runtime.styleManager.setMapStack(next);
+    const enabled = next === SAT_ON_STACK;
+    reply('host_sat_ok', { on: enabled, stack: next });
+    return true;
+  } catch (err) {
+    reply('host_sat_fail', {
+      message: String(err?.message || err || 'fail'),
+    });
+    return false;
+  }
+}
+
 function onCommand(cmd, payload = {}) {
   switch (cmd) {
     case 'ping':
@@ -184,6 +266,7 @@ function onCommand(cmd, payload = {}) {
         bound: Boolean(runtime),
         hostVersion: HOST_VERSION,
         geocode: true,
+        orbitSat: true,
       });
       return true;
     case 'fly_to':
@@ -196,6 +279,13 @@ function onCommand(cmd, payload = {}) {
       return zoom(payload.direction === 'in' ? 'in' : 'out');
     case 'come_home':
       return comeHome();
+    case 'orbit':
+      return runOrbit(payload.action === 'stop' ? 'stop' : 'start');
+    case 'sat':
+      void runSat(
+        payload.on === true ? true : payload.on === false ? false : null,
+      );
+      return true;
     default:
       reply('host_unknown_cmd', { cmd });
       return false;
@@ -208,6 +298,7 @@ window.__ONEMNIA_GEW_HOST__ = {
   version: HOST_VERSION,
   channel: CHANNEL,
   geocode: true,
+  orbitSat: true,
   onCommand,
   bind: bindOnemniaGewRuntime,
 };
@@ -216,9 +307,13 @@ reply('host_listener_ready', {
   version: HOST_VERSION,
   hasViewer: false,
   geocode: true,
+  orbitSat: true,
   awaitingRuntime: true,
 });
 
 console.log(
-  '[onemnia-gew] host v' + HOST_VERSION + ' · awaiting runtime bind · ' + CHANNEL,
+  '[onemnia-gew] host v' +
+    HOST_VERSION +
+    ' · orbit/sat · awaiting runtime · ' +
+    CHANNEL,
 );

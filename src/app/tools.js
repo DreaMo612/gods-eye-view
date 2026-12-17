@@ -568,11 +568,6 @@ export function createApplicationTools({
     // scene's objects above; read as they are when asked.
     Object.getOwnPropertyDescriptors(scene.qaHandles ?? {}),
   );
-  // Onemnia WebView bridge — live camera + GEV place search.
-  bindOnemniaGewRuntime({
-    viewer,
-    searchAndFlyTo: operations.searchAndFlyTo,
-  });
   const debug = window.__godsEyeView;
   defer(() => {
     bindOnemniaGewRuntime(null);
@@ -600,6 +595,14 @@ export function createApplicationTools({
     workflows,
     // A voice or chat selection opens its card in Context, as a click does.
     contextCard: createContextCardOpener(applicationPinia()),
+  });
+  // Onemnia bridge AFTER camera verbs — fly + orbit + sat mapStack.
+  bindOnemniaGewRuntime({
+    viewer,
+    searchAndFlyTo: operations.searchAndFlyTo,
+    styleManager,
+    getActiveMapStack: () =>
+      styleManager?.mapStackController?.getActiveId?.() ?? null,
   });
   defer(() => {
     voiceCommands.stop({ removeUi: true });
